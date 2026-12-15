@@ -14,3 +14,7 @@ backend/data/documents.json
 !backend/data/uploads/.gitkeep
 frontend/.next/
 frontend/node_modules/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
