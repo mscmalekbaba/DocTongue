@@ -5,13 +5,10 @@
 - [1) Project Description](#1-project-description)
 - [2) Setup (Containerization + ENV)](#2-setup-containerization--env)
 - [3) Architecture](#3-architecture)
-- [4) Moving to Production on Hyper-Scalers (AWS / GCP / Azure / Cloudflare)](#4-moving-to-production-on-hyper-scalers-aws--gcp--azure--cloudflare)
+- [4) Azure deployment with Terraform](#4-azure-deployment-with-terraform)
 - [5) RAG/LLM Approach and Decisions](#5-ragllm-approach-and-decisions)
-- [6) Technical Decisions Taken](#6-technical-decisions-taken)
-- [7) How Coding Agent (GitHub Copilot) Was Used](#7-how-coding-agent-github-copilot-was-used)
-- [8) What We'd Do Differently With More Time](#8-what-wed-do-differently-with-more-time)
-- [9) Screenshots and Example Video](#9-screenshots-and-example-video)
-- [10) Licence](#10-licence)
+- [6) Screenshots and Example Video](#6-screenshots-and-example-video)
+- [7) Licence](#7-licence)
 
 ## 1) Project Description
 
@@ -124,7 +121,66 @@ Architecture diagram (SVG):
 
 ![DocTongue architecture](docs/architecture.svg)
 
-## 4) RAG/LLM Approach and Decisions
+## 4) Azure deployment with Terraform
+
+The starter configuration in [`infra/terraform`](infra/terraform) deploys the
+backend and frontend to Azure Container Apps. It creates a Container Apps
+environment, Log Analytics workspace, and Azure Files share mounted at
+`/app/data` for uploaded PDFs and Chroma persistence. The backend is internal
+to the environment; only the frontend has public ingress.
+
+Prerequisites: Terraform 1.5+, Azure CLI authentication (`az login`), Docker,
+and backend/frontend images published to a registry that the Container Apps
+environment can pull. This example expects pullable images; configure managed
+identity-based registry access if using a private Azure Container Registry.
+
+First, build and publish the backend image, then create the infrastructure and
+backend app. These commands use a public GHCR image; configure private registry
+pull access separately if your images are private. Set `TF_VAR_openrouter_api_key`
+through your secret manager or shell environment; do not commit it. The
+Terraform state contains secret values, so use a protected remote state backend
+for shared or production deployments.
+
+```bash
+cd infra/terraform
+terraform init
+
+export IMAGE_OWNER=your-github-username
+docker login ghcr.io
+export TF_VAR_subscription_id="$(az account show --query id -o tsv)"
+export TF_VAR_storage_account_name=doctonguestorage123
+export TF_VAR_backend_image="ghcr.io/${IMAGE_OWNER}/doctongue-backend:latest"
+read -rsp "OpenRouter API key: " TF_VAR_openrouter_api_key; echo
+export TF_VAR_openrouter_api_key
+
+docker build -t "$TF_VAR_backend_image" ../../backend
+docker push "$TF_VAR_backend_image"
+terraform apply
+```
+
+The first apply omits the frontend until its image has been built with the
+backend's internal URL. The frontend `next.config.ts` resolves API rewrites at
+build time, so use the output as the Docker build argument:
+
+```bash
+backend_fqdn=$(terraform output -raw backend_internal_fqdn)
+docker build \
+  --build-arg BACKEND_API_BASE_URL="http://${backend_fqdn}" \
+  -t "ghcr.io/${IMAGE_OWNER}/doctongue-frontend:latest" ../../frontend
+docker push "ghcr.io/${IMAGE_OWNER}/doctongue-frontend:latest"
+
+export TF_VAR_frontend_image="ghcr.io/${IMAGE_OWNER}/doctongue-frontend:latest"
+terraform apply
+terraform output -raw frontend_url
+```
+
+The backend is intentionally limited to one replica because Chroma and the
+document manifest use local filesystem storage. The default Redis URL falls
+back to in-process chat memory; configure a managed Redis URL for shared chat
+memory. Before scaling the backend, move Chroma and uploaded files to storage
+designed for concurrent access.
+
+## 5) RAG/LLM Approach and Decisions
 
 | Area | Choices considered | Final choice and why |
 |---|---|---|
@@ -171,7 +227,7 @@ the retrieval path. Adding a faithfulness metric would mean a second deepeval
 metric alongside this one.
 
 
-## 5) Screenshots and Example Video
+## 6) Screenshots and Example Video
 
 Screenshot(s):
 
@@ -181,7 +237,7 @@ Screenshot(s):
 
 If embedded playback is unsupported, open: [Demo video](assets/simplescreenrecorder-2026-07-22_15.30.13.mp4)
 
-## 6) Licence
+## 7) Licence
 
 MIT License - Use as a template for your own rag applications!
 
